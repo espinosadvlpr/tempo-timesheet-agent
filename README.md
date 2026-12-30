@@ -17,7 +17,7 @@ Currently supported AI Agents:
 *   **Proactive Discovery:** Automatically scans your local `git log` and `git status` to find what you worked on.
 *   **GitHub Activity:** Reads the PRs you opened, the reviews you submitted (including approvals) and your PR comments through the GitHub CLI, so review work gets logged too.
 *   **Intelligent Drafting:** Translates your quick notes (in any language) into professional, highly technical English descriptions.
-*   **Smart Time Math:** Automatically calculates sequential start times (e.g., Task 1 at 08:00, Task 2 at 13:00) so your logs never overlap.
+*   **Reviewed reconciliation:** Lists confirmed Tempo worklogs before drafting, recommends corrections as well as new entries, and checks approved start times against known conflicts.
 *   **Secure:** Connects locally to the Tempo and Jira APIs. Your tokens stay on your machine.
 
 ---
@@ -105,7 +105,7 @@ Open any repository in Pi after installing the global resources, then ask:
 
 > **"Log my time"**
 
-Pi discovers the registered skills and extension across repositories. Use `tempo_list_worklogs` (`list_tempo_worklogs` in other MCP clients) to read the configured author's confirmed Tempo worklogs for an inclusive date range. It does not read unconfirmed My Work cards. To correct an existing worklog, use `tempo_update_worklog` (`update_tempo_worklog` in other MCP clients) only after reviewing and approving the exact changes. Pass the Tempo ID and `review_revision` from the lookup, along with only the fields to change: start time, total hours, or English description. The server rechecks the worklog before writing. Tempo's public API does not document a conditional update, so avoid editing the same entry in Tempo during sync.
+Pi discovers the registered skills and extension across repositories. Use `tempo_list_worklogs` (`list_tempo_worklogs` in other MCP clients) to read the configured author's confirmed Tempo worklogs for an inclusive date range. It does not read unconfirmed My Work cards. To correct an existing worklog, use `tempo_update_worklog` (`update_tempo_worklog` in other MCP clients) only after reviewing and approving the exact changes. Pass the Tempo ID and `review_revision` from the lookup, along with only the fields to change: start time, total hours, or English description. An unsupported field rejects the entire edit, and the server rechecks the worklog before writing. Tempo's public API does not document a conditional update, so avoid editing the same entry in Tempo during sync.
 
 The extension also provides the native tools `tempo_log_work`, `tempo_search_jira_issues` (optional `assignee`, e.g. `me`), `tempo_get_jira_issue` (description and comments), `tempo_search_jira_projects`, `tempo_get_historical_git_activity`, and `tempo_get_github_activity` (PRs opened, reviews with their state, and PR comments; requires `gh`); no `mcpServers` configuration is required.
 
@@ -114,10 +114,10 @@ Open an AI client configured by the setup wizard and ask:
 
 > **"Log my time"**
 
-1. The agent reads your `git` activity for the day.
-2. It asks for the Jira ticket key (for example, `SCHE-1`) and hours spent.
-3. It drafts a professional timesheet entry and asks for approval.
-4. Once approved, it syncs the hours directly to Tempo.
+1. The agent reads Git and PR activity and lists confirmed Tempo worklogs for the date range.
+2. It asks for the ticket, actual hours and start time, and distinguishes already recorded work, uncertain matches, new entries and recommended updates.
+3. It shows exact proposed rows for approval, including before/after values and duration deltas for updates. No Tempo writes occur during review.
+4. It rechecks approved rows and scheduling before applying only those approved changes. Changed, ambiguous or conflicting rows need renewed review; uncertain writes are not automatically retried.
 
 ### Need to catch up?
 Ask your configured client:
