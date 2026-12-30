@@ -3,9 +3,10 @@ import os
 import re
 import requests
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from requests.auth import HTTPBasicAuth
+from urllib.parse import quote
 from mcp.server.fastmcp import FastMCP
 from dotenv import load_dotenv, set_key
 
@@ -99,6 +100,68 @@ def log_tempo_work(issue_key: str, time_spent_hours: float, date: str, descripti
             
     except Exception as e:
         return f"Error logging work: {str(e)}"
+
+TEMPO_WORKLOGS_URL = "https://api.tempo.io/4/worklogs"
+
+
+def worklog_credentials() -> tuple[dict[str, str], str]:
+    token = os.getenv("TEMPO_TOKEN")
+    author_id = os.getenv("AUTHOR_ACCOUNT_ID")
+    if not token or not author_id:
+        raise ValueError("Missing TEMPO_TOKEN or AUTHOR_ACCOUNT_ID in environment variables.")
+    return {"Authorization": f"Bearer {token}", "Accept": "application/json"}, author_id
+
+
+def worklog_response(response: requests.Response) -> dict:
+    if response.status_code != 200:
+        raise ValueError(f"Tempo request failed (HTTP {response.status_code}).")
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError("Tempo returned an invalid worklog response.")
+    return body
+
+
+def worklog_date(value: str) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Use YYYY-MM-DD for worklog dates.")
+    return date.fromisoformat(value)
+
+
+@mcp.tool()
+def list_tempo_worklogs(start_date: str, end_date: str) -> dict:
+    """List the configured author's confirmed Tempo worklogs, not My Work suggestions.
+
+    Args:
+        start_date: First worklog date to include, in YYYY-MM-DD format.
+        end_date: Last worklog date to include, in YYYY-MM-DD format.
+    """
+    if worklog_date(start_date) > worklog_date(end_date):
+        raise ValueError("start_date must not be after end_date.")
+    headers, author_id = worklog_credentials()
+    url = f"{TEMPO_WORKLOGS_URL}/user/{quote(author_id, safe='')}"
+    worklogs = []
+    seen_ids = set()
+    while True:
+        page = worklog_response(requests.get(
+            url, headers=headers, timeout=10,
+            params={"from": start_date, "to": end_date, "limit": 100, "offset": len(worklogs)},
+        ))
+        results, metadata = page.get("results"), page.get("metadata")
+        if not isinstance(results, list) or not isinstance(metadata, dict):
+            raise ValueError("Tempo returned an invalid worklog page.")
+        for worklog in results:
+            if not isinstance(worklog, dict):
+                raise ValueError("Tempo returned an invalid worklog.")
+            worklog_id = worklog.get("tempoWorklogId")
+            if type(worklog_id) is not int or worklog_id < 1 or worklog_id in seen_ids:
+                raise ValueError("Tempo returned a missing or repeated worklog ID.")
+            seen_ids.add(worklog_id)
+            worklogs.append(worklog)
+        if not metadata.get("next"):
+            return {"worklogs": worklogs}
+        if not results:
+            raise ValueError("Tempo returned an empty worklog page with more results indicated.")
+
 
 def adf_to_text(node) -> str:
     """Flattens an Atlassian Document Format (ADF) node into plain text."""

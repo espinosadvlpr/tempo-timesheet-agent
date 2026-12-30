@@ -105,7 +105,7 @@ Open any repository in Pi after installing the global resources, then ask:
 
 > **"Log my time"**
 
-Pi discovers the registered skills and extension across repositories. The extension provides the native tools `tempo_log_work`, `tempo_search_jira_issues` (optional `assignee`, e.g. `me`), `tempo_get_jira_issue` (description and comments), `tempo_search_jira_projects`, `tempo_get_historical_git_activity`, and `tempo_get_github_activity` (PRs opened, reviews with their state, and PR comments; requires `gh`); no `mcpServers` configuration is required.
+Pi discovers the registered skills and extension across repositories. Use `tempo_list_worklogs` (`list_tempo_worklogs` in other MCP clients) to read the configured author's confirmed Tempo worklogs for an inclusive date range. It does not read unconfirmed My Work cards. The extension provides the native tools `tempo_log_work`, `tempo_search_jira_issues` (optional `assignee`, e.g. `me`), `tempo_get_jira_issue` (description and comments), `tempo_search_jira_projects`, `tempo_get_historical_git_activity`, and `tempo_get_github_activity` (PRs opened, reviews with their state, and PR comments; requires `gh`); no `mcpServers` configuration is required.
 
 ### Other supported clients
 Open an AI client configured by the setup wizard and ask:

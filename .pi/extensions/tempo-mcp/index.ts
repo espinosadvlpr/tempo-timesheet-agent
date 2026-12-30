@@ -199,6 +199,17 @@ export function registerTempoTools(pi: ExtensionAPI, executor: McpToolExecutor):
     }),
     executor,
   ));
+  pi.registerTool(createTempoTool(
+    "tempo_list_worklogs",
+    "list_tempo_worklogs",
+    "List Tempo Worklogs",
+    "List confirmed Tempo worklogs for the configured author and inclusive date range, not My Work suggestions.",
+    Type.Object({
+      start_date: Type.String({ description: "First included date in YYYY-MM-DD format." }),
+      end_date: Type.String({ description: "Last included date in YYYY-MM-DD format." }),
+    }),
+    executor,
+  ));
 }
 
 export default function tempoMcpExtension(pi: ExtensionAPI): void {

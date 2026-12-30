@@ -1,7 +1,9 @@
 import json
 import unittest
+import pytest
+import server
 from datetime import datetime, timezone
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, Mock
 from server import SERVER_DIR, get_jira_issue_id
 
 
@@ -507,3 +509,62 @@ class TestGithubActivity(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def worklog(worklog_id=42):
+    return {
+        "tempoWorklogId": worklog_id,
+        "issue": {"id": 123},
+        "author": {"accountId": "author:test"},
+        "startDate": "2026-12-01",
+        "startTime": "09:00:00",
+        "timeSpentSeconds": 3600,
+        "billableSeconds": 1800,
+        "description": "Review PR",
+        "attributes": {"values": [{"key": "_Account_", "value": "BILLING"}]},
+        "updatedAt": "2026-12-01T10:00:00Z",
+    }
+
+
+def response(body):
+    result = Mock()
+    result.status_code = 200
+    result.json.return_value = body
+    return result
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch):
+    monkeypatch.setenv("TEMPO_TOKEN", "test-token")
+    monkeypatch.setenv("AUTHOR_ACCOUNT_ID", "author:test")
+
+
+def test_list_uses_configured_author_and_reads_every_page():
+    first = {"metadata": {"next": "next"}, "results": [worklog()]}
+    second = {"metadata": {}, "results": [worklog(43)]}
+    with patch.object(server.requests, "get", side_effect=[response(first), response(second)]) as get:
+        result = server.list_tempo_worklogs("2026-12-01", "2026-12-02")
+    assert [record["tempoWorklogId"] for record in result["worklogs"]] == [42, 43]
+    assert result["worklogs"][0]["issue"]["id"] == 123
+    assert result["worklogs"][0]["timeSpentSeconds"] == 3600
+    assert result["worklogs"][0]["description"] == "Review PR"
+    for offset, call in enumerate(get.call_args_list):
+        assert call.args == ("https://api.tempo.io/4/worklogs/user/author%3Atest",)
+        assert call.kwargs["params"] == {"from": "2026-12-01", "to": "2026-12-02", "offset": offset, "limit": 100}
+        assert call.kwargs["headers"]["Authorization"] == "Bearer test-token"
+
+
+def test_list_does_not_present_a_partial_result_as_complete():
+    first = {"metadata": {"next": "next"}, "results": [worklog()]}
+    second = response({})
+    second.status_code = 403
+    with patch.object(server.requests, "get", side_effect=[response(first), second]):
+        with pytest.raises(ValueError, match="Tempo request failed \\(HTTP 403\\)"):
+            server.list_tempo_worklogs("2026-12-01", "2026-12-02")
+
+
+def test_list_rejects_inverted_dates_before_requesting_tempo():
+    with patch.object(server.requests, "get") as get:
+        with pytest.raises(ValueError, match="start_date must not be after end_date"):
+            server.list_tempo_worklogs("2026-12-02", "2026-12-01")
+    get.assert_not_called()
