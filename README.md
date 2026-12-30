@@ -105,7 +105,9 @@ Open any repository in Pi after installing the global resources, then ask:
 
 > **"Log my time"**
 
-Pi discovers the registered skills and extension across repositories. Use `tempo_list_worklogs` (`list_tempo_worklogs` in other MCP clients) to read the configured author's confirmed Tempo worklogs for an inclusive date range. It does not read unconfirmed My Work cards. The extension provides the native tools `tempo_log_work`, `tempo_search_jira_issues` (optional `assignee`, e.g. `me`), `tempo_get_jira_issue` (description and comments), `tempo_search_jira_projects`, `tempo_get_historical_git_activity`, and `tempo_get_github_activity` (PRs opened, reviews with their state, and PR comments; requires `gh`); no `mcpServers` configuration is required.
+Pi discovers the registered skills and extension across repositories. Use `tempo_list_worklogs` (`list_tempo_worklogs` in other MCP clients) to read the configured author's confirmed Tempo worklogs for an inclusive date range. It does not read unconfirmed My Work cards. To correct an existing worklog, use `tempo_update_worklog` (`update_tempo_worklog` in other MCP clients) only after reviewing and approving the exact changes. Pass the Tempo ID and `review_revision` from the lookup, along with only the fields to change: start time, total hours, or English description. The server rechecks the worklog before writing. Tempo's public API does not document a conditional update, so avoid editing the same entry in Tempo during sync.
+
+The extension also provides the native tools `tempo_log_work`, `tempo_search_jira_issues` (optional `assignee`, e.g. `me`), `tempo_get_jira_issue` (description and comments), `tempo_search_jira_projects`, `tempo_get_historical_git_activity`, and `tempo_get_github_activity` (PRs opened, reviews with their state, and PR comments; requires `gh`); no `mcpServers` configuration is required.
 
 ### Other supported clients
 Open an AI client configured by the setup wizard and ask:

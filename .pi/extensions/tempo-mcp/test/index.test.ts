@@ -84,6 +84,7 @@ test("registers the native Tempo tools with server-compatible schemas", async ()
     "tempo_get_historical_git_activity",
     "tempo_get_github_activity",
     "tempo_list_worklogs",
+    "tempo_update_worklog",
   ]);
   assert.match(tools[0]!.description, /Tempo worklog/);
   assert.deepEqual(Object.keys((tools[0]!.parameters as { properties: object }).properties), [
@@ -110,10 +111,15 @@ test("registers the native Tempo tools with server-compatible schemas", async ()
   const dates = { start_date: "2026-12-01", end_date: "2026-12-02" };
   assert.deepEqual((list.parameters as { required?: string[] }).required, Object.keys(dates));
   await list.execute("call-3", dates, undefined, undefined, {} as never);
+  const update = tools.find((tool) => tool.name === "tempo_update_worklog")!;
+  const changes = { tempo_worklog_id: 42, expected_revision: "a".repeat(64), time_spent_hours: 1.5 };
+  assert.deepEqual((update.parameters as { required?: string[] }).required, ["tempo_worklog_id", "expected_revision"]);
+  await update.execute("call-4", changes, undefined, undefined, {} as never);
   assert.deepEqual(calls, [
     { name: "search_jira_issues", args },
     { name: "get_jira_issue", args: { issue_key: "SCHE-5" } },
     { name: "list_tempo_worklogs", args: dates },
+    { name: "update_tempo_worklog", args: changes },
   ]);
 });
 
