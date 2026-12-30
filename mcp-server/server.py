@@ -7,9 +7,13 @@ import requests
 import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from inspect import signature
+from typing import Any
 from requests.auth import HTTPBasicAuth
 from urllib.parse import quote
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import Tool
 from dotenv import load_dotenv, set_key
 
 SERVER_DIR = Path(__file__).resolve().parent
@@ -21,8 +25,25 @@ def load_server_environment() -> None:
 
 load_server_environment()
 
-# Initialize the FastMCP server
-mcp = FastMCP("Tempo MCP Server")
+class TempoMCP(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            if tool.name == "update_tempo_worklog":
+                tool.inputSchema = {**tool.inputSchema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        # FastMCP can discard extra inputs before invoking the tool function.
+        # Do not partially apply an edit when the caller requested unsupported changes.
+        if name == "update_tempo_worklog":
+            unexpected = arguments.keys() - signature(update_tempo_worklog).parameters.keys()
+            if unexpected:
+                raise ToolError(f"Unsupported worklog edit fields: {', '.join(sorted(unexpected))}.")
+        return await super().call_tool(name, arguments)
+
+
+mcp = TempoMCP("Tempo MCP Server")
 
 def get_jira_issue_id(issue_key: str) -> int:
     """Fetches the internal Jira Issue ID for a given Issue Key (e.g., SCHE-1)."""

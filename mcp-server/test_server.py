@@ -660,3 +660,24 @@ def test_preserves_attributes_even_if_tempo_only_returns_an_attribute_link():
         server.update_tempo_worklog(42, revision, description_en="Revised")
     assert get.call_args.args == ("https://api.tempo.io/4/worklogs/42/work-attribute-values",)
     assert put.call_args.kwargs["json"]["attributes"] == [{"key": "_Account_", "value": "BILLING"}]
+
+
+def test_public_update_rejects_unsupported_field_before_writing():
+    import asyncio
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    tools = {tool.name: tool.inputSchema for tool in asyncio.run(server.mcp.list_tools())}
+    assert tools["update_tempo_worklog"]["additionalProperties"] is False
+    record = worklog()
+    revision = listed_revision(record)
+    with patch.object(server.requests, "get", return_value=response(record)) as get, \
+         patch.object(server.requests, "put", return_value=response(record)) as put:
+        with pytest.raises(ToolError, match=r"^Unsupported worklog edit fields: start_date\.$"):
+            asyncio.run(server.mcp.call_tool("update_tempo_worklog", {
+                "tempo_worklog_id": record["tempoWorklogId"],
+                "expected_revision": revision,
+                "description_en": "approved",
+                "start_date": "2026-11-10",
+            }))
+    get.assert_not_called()
+    put.assert_not_called()

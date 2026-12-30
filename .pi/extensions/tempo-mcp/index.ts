@@ -221,7 +221,7 @@ export function registerTempoTools(pi: ExtensionAPI, executor: McpToolExecutor):
       start_time: Type.Optional(Type.String({ description: "Approved new start time in HH:MM:SS format." })),
       time_spent_hours: Type.Optional(Type.Number({ description: "Approved new total duration in hours." })),
       description_en: Type.Optional(Type.String({ description: "Approved new work description in English." })),
-    }),
+    }, { additionalProperties: false }),
     executor,
   ));
 }

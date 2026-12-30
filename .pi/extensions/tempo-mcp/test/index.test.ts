@@ -114,6 +114,7 @@ test("registers the native Tempo tools with server-compatible schemas", async ()
   const update = tools.find((tool) => tool.name === "tempo_update_worklog")!;
   const changes = { tempo_worklog_id: 42, expected_revision: "a".repeat(64), time_spent_hours: 1.5 };
   assert.deepEqual((update.parameters as { required?: string[] }).required, ["tempo_worklog_id", "expected_revision"]);
+  assert.equal((update.parameters as { additionalProperties?: boolean }).additionalProperties, false);
   await update.execute("call-4", changes, undefined, undefined, {} as never);
   assert.deepEqual(calls, [
     { name: "search_jira_issues", args },
