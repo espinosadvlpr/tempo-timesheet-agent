@@ -57,7 +57,7 @@ test("starts one lazy MCP connection and forwards tool calls unchanged", async (
   assert.equal(closes, 1);
 });
 
-test("registers the five native Tempo tools with server-compatible schemas", async () => {
+test("registers the native Tempo tools with server-compatible schemas", async () => {
   const tools: ToolDefinition[] = [];
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const result: McpToolResult = { content: [{ type: "text", text: "ok" }] };
@@ -83,6 +83,8 @@ test("registers the five native Tempo tools with server-compatible schemas", asy
     "tempo_search_jira_projects",
     "tempo_get_historical_git_activity",
     "tempo_get_github_activity",
+    "tempo_list_worklogs",
+    "tempo_update_worklog",
   ]);
   assert.match(tools[0]!.description, /Tempo worklog/);
   assert.deepEqual(Object.keys((tools[0]!.parameters as { properties: object }).properties), [
@@ -105,9 +107,20 @@ test("registers the five native Tempo tools with server-compatible schemas", asy
   assert.strictEqual(toolResult.details, result);
 
   await tools[2]!.execute("call-2", { issue_key: "SCHE-5" }, undefined, undefined, {} as never);
+  const list = tools.find((tool) => tool.name === "tempo_list_worklogs")!;
+  const dates = { start_date: "2026-12-01", end_date: "2026-12-02" };
+  assert.deepEqual((list.parameters as { required?: string[] }).required, Object.keys(dates));
+  await list.execute("call-3", dates, undefined, undefined, {} as never);
+  const update = tools.find((tool) => tool.name === "tempo_update_worklog")!;
+  const changes = { tempo_worklog_id: 42, expected_revision: "a".repeat(64), time_spent_hours: 1.5 };
+  assert.deepEqual((update.parameters as { required?: string[] }).required, ["tempo_worklog_id", "expected_revision"]);
+  assert.equal((update.parameters as { additionalProperties?: boolean }).additionalProperties, false);
+  await update.execute("call-4", changes, undefined, undefined, {} as never);
   assert.deepEqual(calls, [
     { name: "search_jira_issues", args },
     { name: "get_jira_issue", args: { issue_key: "SCHE-5" } },
+    { name: "list_tempo_worklogs", args: dates },
+    { name: "update_tempo_worklog", args: changes },
   ]);
 });
 

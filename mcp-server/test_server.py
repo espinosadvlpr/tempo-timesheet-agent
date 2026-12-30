@@ -1,7 +1,9 @@
 import json
 import unittest
+import pytest
+import server
 from datetime import datetime, timezone
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, Mock
 from server import SERVER_DIR, get_jira_issue_id
 
 
@@ -507,3 +509,175 @@ class TestGithubActivity(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def worklog(worklog_id=42):
+    return {
+        "tempoWorklogId": worklog_id,
+        "issue": {"id": 123},
+        "author": {"accountId": "author:test"},
+        "startDate": "2026-12-01",
+        "startTime": "09:00:00",
+        "timeSpentSeconds": 3600,
+        "billableSeconds": 1800,
+        "description": "Review PR",
+        "attributes": {"values": [{"key": "_Account_", "value": "BILLING"}]},
+        "updatedAt": "2026-12-01T10:00:00Z",
+    }
+
+
+def response(body):
+    result = Mock()
+    result.status_code = 200
+    result.json.return_value = body
+    return result
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch):
+    monkeypatch.setenv("TEMPO_TOKEN", "test-token")
+    monkeypatch.setenv("AUTHOR_ACCOUNT_ID", "author:test")
+
+
+def test_list_uses_configured_author_and_reads_every_page():
+    first = {"metadata": {"next": "next"}, "results": [worklog()]}
+    second = {"metadata": {}, "results": [worklog(43)]}
+    with patch.object(server.requests, "get", side_effect=[response(first), response(second)]) as get:
+        result = server.list_tempo_worklogs("2026-12-01", "2026-12-02")
+    assert [record["tempoWorklogId"] for record in result["worklogs"]] == [42, 43]
+    assert result["worklogs"][0]["issue"]["id"] == 123
+    assert result["worklogs"][0]["timeSpentSeconds"] == 3600
+    assert result["worklogs"][0]["description"] == "Review PR"
+    for offset, call in enumerate(get.call_args_list):
+        assert call.args == ("https://api.tempo.io/4/worklogs/user/author%3Atest",)
+        assert call.kwargs["params"] == {"from": "2026-12-01", "to": "2026-12-02", "offset": offset, "limit": 100}
+        assert call.kwargs["headers"]["Authorization"] == "Bearer test-token"
+
+
+def test_list_does_not_present_a_partial_result_as_complete():
+    first = {"metadata": {"next": "next"}, "results": [worklog()]}
+    second = response({})
+    second.status_code = 403
+    with patch.object(server.requests, "get", side_effect=[response(first), second]):
+        with pytest.raises(ValueError, match="Tempo request failed \\(HTTP 403\\)"):
+            server.list_tempo_worklogs("2026-12-01", "2026-12-02")
+
+
+def test_list_rejects_inverted_dates_before_requesting_tempo():
+    with patch.object(server.requests, "get") as get:
+        with pytest.raises(ValueError, match="start_date must not be after end_date"):
+            server.list_tempo_worklogs("2026-12-02", "2026-12-01")
+    get.assert_not_called()
+
+
+def listed_revision(record):
+    page = {"metadata": {}, "results": [record]}
+    with patch.object(server.requests, "get", return_value=response(page)):
+        return server.list_tempo_worklogs("2026-12-01", "2026-12-01")["worklogs"][0]["review_revision"]
+
+
+@pytest.mark.parametrize(("changes", "patch_payload"), [
+    ({"start_time": "09:30:00"}, {"startTime": "09:30:00"}),
+    ({"time_spent_hours": 1.5}, {"timeSpentSeconds": 5400}),
+    ({"description_en": "Reviewed both PR rounds"}, {"description": "Reviewed both PR rounds"}),
+])
+def test_edits_only_the_approved_fields_on_the_exact_worklog(changes, patch_payload):
+    record = worklog()
+    revision = listed_revision(record)
+    with patch.object(server.requests, "get", return_value=response(record)) as get, \
+         patch.object(server.requests, "put", return_value=response(record | patch_payload)) as put:
+        result = server.update_tempo_worklog(42, revision, **changes)
+    assert result["status"] == "updated"
+    assert result["worklog"]["tempoWorklogId"] == 42
+    url = "https://api.tempo.io/4/worklogs/42"
+    assert get.call_args.args == (url,)
+    assert put.call_args.args == (url,)
+    assert put.call_args.kwargs["json"] == ({
+        "authorAccountId": "author:test",
+        "startDate": "2026-12-01",
+        "startTime": "09:00:00",
+        "timeSpentSeconds": 3600,
+        "billableSeconds": 1800,
+        "description": "Review PR",
+        "attributes": [{"key": "_Account_", "value": "BILLING"}],
+    } | patch_payload)
+
+
+@pytest.mark.parametrize("changed", [
+    {"updatedAt": "2026-12-01T11:00:00Z"},
+    {"timeSpentSeconds": 7200},
+    {"attributes": {"values": [{"key": "_Account_", "value": "NEW"}]}},
+])
+def test_rejects_a_changed_worklog_without_put(changed):
+    record = worklog()
+    revision = listed_revision(record)
+    with patch.object(server.requests, "get", return_value=response(record | changed)), \
+         patch.object(server.requests, "put") as put:
+        with pytest.raises(ValueError, match="changed since review"):
+            server.update_tempo_worklog(42, revision, description_en="Revised")
+    put.assert_not_called()
+
+
+@pytest.mark.parametrize("record", [worklog(43), worklog() | {"author": {"accountId": "another"}}])
+def test_rejects_a_different_id_or_author_without_put(record):
+    revision = listed_revision(worklog())
+    with patch.object(server.requests, "get", return_value=response(record)), \
+         patch.object(server.requests, "put") as put:
+        with pytest.raises(ValueError, match="ID or author"):
+            server.update_tempo_worklog(42, revision, description_en="Revised")
+    put.assert_not_called()
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({}, "Provide at least one edit"),
+    ({"start_time": "24:00:00"}, "Use HH:MM:SS"),
+    ({"time_spent_hours": 0}, "positive number of hours"),
+])
+def test_rejects_invalid_edits_before_making_requests(changes, message):
+    with patch.object(server.requests, "get") as get, patch.object(server.requests, "put") as put:
+        with pytest.raises(ValueError, match=message):
+            server.update_tempo_worklog(42, "0" * 64, **changes)
+    get.assert_not_called()
+    put.assert_not_called()
+
+
+def test_does_not_write_an_unchanged_edit():
+    record = worklog()
+    revision = listed_revision(record)
+    with patch.object(server.requests, "get", return_value=response(record)), \
+         patch.object(server.requests, "put") as put:
+        result = server.update_tempo_worklog(42, revision, description_en="Review PR")
+    assert result["status"] == "unchanged"
+    put.assert_not_called()
+
+
+def test_preserves_attributes_even_if_tempo_only_returns_an_attribute_link():
+    record = worklog() | {"attributes": {"self": "https://example.invalid/ignored"}}
+    revision = listed_revision(record)
+    attributes = [{"key": "_Account_", "value": "BILLING", "self": "read-only"}]
+    with patch.object(server.requests, "get", side_effect=[response(record), response({"results": attributes})]) as get, \
+         patch.object(server.requests, "put", return_value=response(record)) as put:
+        server.update_tempo_worklog(42, revision, description_en="Revised")
+    assert get.call_args.args == ("https://api.tempo.io/4/worklogs/42/work-attribute-values",)
+    assert put.call_args.kwargs["json"]["attributes"] == [{"key": "_Account_", "value": "BILLING"}]
+
+
+def test_public_update_rejects_unsupported_field_before_writing():
+    import asyncio
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    tools = {tool.name: tool.inputSchema for tool in asyncio.run(server.mcp.list_tools())}
+    assert tools["update_tempo_worklog"]["additionalProperties"] is False
+    record = worklog()
+    revision = listed_revision(record)
+    with patch.object(server.requests, "get", return_value=response(record)) as get, \
+         patch.object(server.requests, "put", return_value=response(record)) as put:
+        with pytest.raises(ToolError, match=r"^Unsupported worklog edit fields: start_date\.$"):
+            asyncio.run(server.mcp.call_tool("update_tempo_worklog", {
+                "tempo_worklog_id": record["tempoWorklogId"],
+                "expected_revision": revision,
+                "description_en": "approved",
+                "start_date": "2026-11-10",
+            }))
+    get.assert_not_called()
+    put.assert_not_called()

@@ -199,6 +199,31 @@ export function registerTempoTools(pi: ExtensionAPI, executor: McpToolExecutor):
     }),
     executor,
   ));
+  pi.registerTool(createTempoTool(
+    "tempo_list_worklogs",
+    "list_tempo_worklogs",
+    "List Tempo Worklogs",
+    "List confirmed Tempo worklogs for the configured author and inclusive date range, not My Work suggestions.",
+    Type.Object({
+      start_date: Type.String({ description: "First included date in YYYY-MM-DD format." }),
+      end_date: Type.String({ description: "Last included date in YYYY-MM-DD format." }),
+    }),
+    executor,
+  ));
+  pi.registerTool(createTempoTool(
+    "tempo_update_worklog",
+    "update_tempo_worklog",
+    "Update Tempo Worklog",
+    "Apply only approved changes to an existing Tempo worklog. Use the exact ID and revision from the reviewed worklog.",
+    Type.Object({
+      tempo_worklog_id: Type.Integer({ minimum: 1, description: "Reviewed Tempo worklog ID, not a Jira ID." }),
+      expected_revision: Type.String({ description: "review_revision from the reviewed worklog." }),
+      start_time: Type.Optional(Type.String({ description: "Approved new start time in HH:MM:SS format." })),
+      time_spent_hours: Type.Optional(Type.Number({ description: "Approved new total duration in hours." })),
+      description_en: Type.Optional(Type.String({ description: "Approved new work description in English." })),
+    }, { additionalProperties: false }),
+    executor,
+  ));
 }
 
 export default function tempoMcpExtension(pi: ExtensionAPI): void {

@@ -1,12 +1,19 @@
+import hashlib
 import json
+import math
 import os
 import re
 import requests
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from inspect import signature
+from typing import Any
 from requests.auth import HTTPBasicAuth
+from urllib.parse import quote
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import Tool
 from dotenv import load_dotenv, set_key
 
 SERVER_DIR = Path(__file__).resolve().parent
@@ -18,8 +25,25 @@ def load_server_environment() -> None:
 
 load_server_environment()
 
-# Initialize the FastMCP server
-mcp = FastMCP("Tempo MCP Server")
+class TempoMCP(FastMCP):
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            if tool.name == "update_tempo_worklog":
+                tool.inputSchema = {**tool.inputSchema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        # FastMCP can discard extra inputs before invoking the tool function.
+        # Do not partially apply an edit when the caller requested unsupported changes.
+        if name == "update_tempo_worklog":
+            unexpected = arguments.keys() - signature(update_tempo_worklog).parameters.keys()
+            if unexpected:
+                raise ToolError(f"Unsupported worklog edit fields: {', '.join(sorted(unexpected))}.")
+        return await super().call_tool(name, arguments)
+
+
+mcp = TempoMCP("Tempo MCP Server")
 
 def get_jira_issue_id(issue_key: str) -> int:
     """Fetches the internal Jira Issue ID for a given Issue Key (e.g., SCHE-1)."""
@@ -99,6 +123,151 @@ def log_tempo_work(issue_key: str, time_spent_hours: float, date: str, descripti
             
     except Exception as e:
         return f"Error logging work: {str(e)}"
+
+TEMPO_WORKLOGS_URL = "https://api.tempo.io/4/worklogs"
+
+
+def worklog_credentials() -> tuple[dict[str, str], str]:
+    token = os.getenv("TEMPO_TOKEN")
+    author_id = os.getenv("AUTHOR_ACCOUNT_ID")
+    if not token or not author_id:
+        raise ValueError("Missing TEMPO_TOKEN or AUTHOR_ACCOUNT_ID in environment variables.")
+    return {"Authorization": f"Bearer {token}", "Accept": "application/json"}, author_id
+
+
+def worklog_response(response: requests.Response) -> dict:
+    if response.status_code != 200:
+        raise ValueError(f"Tempo request failed (HTTP {response.status_code}).")
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError("Tempo returned an invalid worklog response.")
+    return body
+
+
+def worklog_date(value: str) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Use YYYY-MM-DD for worklog dates.")
+    return date.fromisoformat(value)
+
+
+def worklog_revision(worklog: dict) -> str:
+    if not worklog.get("updatedAt"):
+        raise ValueError("Tempo did not provide a worklog revision timestamp.")
+    fields = (
+        "tempoWorklogId", "updatedAt", "startDate", "startTime", "timeSpentSeconds",
+        "billableSeconds", "description",
+    )
+    snapshot = {key: worklog.get(key) for key in fields}
+    snapshot["issueId"] = (worklog.get("issue") or {}).get("id")
+    snapshot["authorAccountId"] = (worklog.get("author") or {}).get("accountId")
+    attributes = (worklog.get("attributes") or {}).get("values")
+    if attributes is not None:
+        snapshot["attributes"] = sorted((item["key"], item.get("value")) for item in attributes)
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
+@mcp.tool()
+def list_tempo_worklogs(start_date: str, end_date: str) -> dict:
+    """List the configured author's confirmed Tempo worklogs, not My Work suggestions.
+
+    Args:
+        start_date: First worklog date to include, in YYYY-MM-DD format.
+        end_date: Last worklog date to include, in YYYY-MM-DD format.
+    """
+    if worklog_date(start_date) > worklog_date(end_date):
+        raise ValueError("start_date must not be after end_date.")
+    headers, author_id = worklog_credentials()
+    url = f"{TEMPO_WORKLOGS_URL}/user/{quote(author_id, safe='')}"
+    worklogs = []
+    seen_ids = set()
+    while True:
+        page = worklog_response(requests.get(
+            url, headers=headers, timeout=10,
+            params={"from": start_date, "to": end_date, "limit": 100, "offset": len(worklogs)},
+        ))
+        results, metadata = page.get("results"), page.get("metadata")
+        if not isinstance(results, list) or not isinstance(metadata, dict):
+            raise ValueError("Tempo returned an invalid worklog page.")
+        for worklog in results:
+            if not isinstance(worklog, dict):
+                raise ValueError("Tempo returned an invalid worklog.")
+            worklog_id = worklog.get("tempoWorklogId")
+            if type(worklog_id) is not int or worklog_id < 1 or worklog_id in seen_ids:
+                raise ValueError("Tempo returned a missing or repeated worklog ID.")
+            seen_ids.add(worklog_id)
+            worklogs.append({**worklog, "review_revision": worklog_revision(worklog)})
+        if not metadata.get("next"):
+            return {"worklogs": worklogs}
+        if not results:
+            raise ValueError("Tempo returned an empty worklog page with more results indicated.")
+
+
+@mcp.tool()
+def update_tempo_worklog(
+    tempo_worklog_id: int,
+    expected_revision: str,
+    start_time: str | None = None,
+    time_spent_hours: float | None = None,
+    description_en: str | None = None,
+) -> dict:
+    """Apply an approved edit to the configured author's existing Tempo worklog.
+
+    Args:
+        tempo_worklog_id: Exact Tempo worklog ID from list_tempo_worklogs (not a Jira ID).
+        expected_revision: review_revision of the worklog shown during approval.
+        start_time: Approved new start time in HH:MM:SS format, if changing it.
+        time_spent_hours: Approved new total duration in hours, if changing it.
+        description_en: Approved new English description, if changing it.
+    """
+    if tempo_worklog_id < 1 or not re.fullmatch(r"[a-f0-9]{64}", expected_revision):
+        raise ValueError("Use the Tempo worklog ID and review_revision from the reviewed worklog.")
+    changes = {}
+    if start_time is not None:
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]", start_time):
+            raise ValueError("Use HH:MM:SS in 24-hour format for start_time.")
+        changes["startTime"] = start_time
+    if time_spent_hours is not None:
+        seconds = time_spent_hours * 3600
+        if not math.isfinite(seconds) or not 1 <= round(seconds) < 2**63:
+            raise ValueError("Use a positive number of hours that rounds to at least one second.")
+        changes["timeSpentSeconds"] = round(seconds)
+    if description_en is not None:
+        changes["description"] = description_en
+    if not changes:
+        raise ValueError("Provide at least one edit.")
+
+    headers, author_id = worklog_credentials()
+    url = f"{TEMPO_WORKLOGS_URL}/{tempo_worklog_id}"
+    current = worklog_response(requests.get(url, headers=headers, timeout=10))
+    if current.get("tempoWorklogId") != tempo_worklog_id or (current.get("author") or {}).get("accountId") != author_id:
+        raise ValueError("Tempo worklog ID or author does not match.")
+    if worklog_revision(current) != expected_revision:
+        raise ValueError("Tempo worklog changed since review. List it again and request renewed approval.")
+    if all(current.get(key) == value for key, value in changes.items()):
+        return {"status": "unchanged", "worklog": current}
+
+    attributes = (current.get("attributes") or {}).get("values")
+    if attributes is None:
+        attributes = worklog_response(requests.get(
+            f"{url}/work-attribute-values", headers=headers, timeout=10,
+        )).get("results")
+    if not isinstance(attributes, list):
+        raise ValueError("Cannot preserve the existing Tempo worklog attributes.")
+    payload = {
+        "authorAccountId": author_id,
+        "startDate": current["startDate"],
+        "timeSpentSeconds": current["timeSpentSeconds"],
+        "attributes": [{key: value for key, value in item.items() if key in {"key", "value"}} for item in attributes],
+    }
+    for key in ("startTime", "description", "billableSeconds"):
+        if current.get(key) is not None:
+            payload[key] = current[key]
+    payload.update(changes)
+    updated = worklog_response(requests.put(url, headers=headers, json=payload, timeout=10))
+    if updated.get("tempoWorklogId") != tempo_worklog_id:
+        raise ValueError("Tempo did not confirm the expected worklog ID. Re-list it before taking further action.")
+    return {"status": "updated", "worklog": updated}
+
 
 def adf_to_text(node) -> str:
     """Flattens an Atlassian Document Format (ADF) node into plain text."""
